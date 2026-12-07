@@ -1,0 +1,32 @@
+{
+  "app_name": "ResearchAgentWorkbench",
+  "title": "通用科研智能体工作台",
+  "subtitle": "左侧 AI 科研问答主界面 · 右侧可配置附属工作台",
+  "badge": "通用框架模板 · 支持本地知识库与方案联动",
+  "hero_title": "科研智能体协作工作台 · 通用学习框架",
+  "composer_placeholder": "输入科研问题、文献追问，或日常通用问题（Ctrl + Enter 发送）",
+  "default_tab": "overview",
+  "examples": [
+    {
+      "tag": "研究设计",
+      "prompt": "结合当前研究方案 [PLAN]，核心研究假设、对照组设置和主要评价指标分别是什么？"
+    },
+    {
+      "tag": "文献核对",
+      "prompt": "本地知识库中的 [REF01] 和 [REF02] 各自支持哪些结论，有哪些适用边界或局限？"
+    },
+    {
+      "tag": "方法对比",
+      "prompt": "在设计实验或对比方案时，如何区分已发表证据、工作台推断和待验证假设？"
+    },
+    {
+      "tag": "通用问答",
+      "prompt": "请用通俗清晰的结构，解释什么是对照组（Control Group）以及为什么需要独立重复？"
+    }
+  ],
+  "topics": {
+    "method": "研究方法",
+    "evidence": "核心文献",
+    "background": "背景综述"
+  }
+}

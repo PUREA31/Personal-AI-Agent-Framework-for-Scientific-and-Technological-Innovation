@@ -1,0 +1,80 @@
+<button type="button" id="agent-toggle" class="agent-toggle" aria-controls="agent-panel" aria-expanded="true" hidden>展开 AI 科研问答</button>
+<aside id="agent-panel" class="agent-panel" aria-labelledby="agent-title">
+  <header class="agent-bar">
+    <div class="agent-title-group">
+      <h2 id="agent-title">AI 科研问答主界面</h2>
+      <span class="agent-badge">__AGENT_BADGE__</span>
+    </div>
+    <div class="agent-bar-actions">
+      <button type="button" id="agent-workbench-expand" class="agent-action" title="切换右侧附属工作台宽度">放大工作台</button>
+      <button type="button" id="agent-workbench-toggle" class="agent-action" title="显示或隐藏右侧附属工作台">隐藏附属工作台</button>
+      <button type="button" id="agent-new" class="agent-action">新对话</button>
+      <button type="button" id="agent-close" class="agent-action" aria-label="最小化问答主界面">最小化</button>
+    </div>
+  </header>
+  <div id="agent-log" class="agent-log" role="log" aria-label="问答记录" tabindex="0">
+    <div id="agent-welcome" class="agent-welcome">
+      <div class="agent-hero">
+        <h3>__AGENT_HERO_TITLE__</h3>
+      </div>
+      <div class="agent-examples-grid">
+        __AGENT_EXAMPLES__
+      </div>
+      <div class="agent-subframe-shortcuts" aria-label="附属工作台快捷入口">
+        <span class="agent-shortcut-label">联动右侧附属工作台：</span>
+        <a href="#overview" class="agent-sublink">研究概览</a>
+        <a href="#literature" class="agent-sublink">本地知识库</a>
+        <a href="#themes" class="agent-sublink">UI 配色与布局</a>
+        <a href="#custom" class="agent-sublink">自定义模块</a>
+      </div>
+    </div>
+  </div>
+  <form id="agent-form" class="agent-form">
+    <div class="agent-form-inner">
+      <p id="agent-status" role="status"></p>
+      <div class="agent-composer">
+        <textarea id="agent-question" aria-label="输入问题" placeholder="__AGENT_PLACEHOLDER__" rows="4" maxlength="2000" required></textarea>
+        <button id="agent-send" type="submit" class="agent-send">发送</button>
+      </div>
+      <p class="agent-hint">Ctrl + Enter 快速发送 · 回答中的文献/方案引文将在右侧「附属工作台」直达对应条目</p>
+    </div>
+  </form>
+  <details id="agent-settings" class="agent-settings agent-settings-footer">
+    <summary>API 与模型设置（侧栏底部）</summary>
+    <div class="agent-settings-grid">
+      <div>
+        <label for="agent-provider">服务商</label>
+        <select id="agent-provider">__AGENT_PROVIDERS__</select>
+      </div>
+      <div>
+        <label for="agent-model-select">选择模型</label>
+        <select id="agent-model-select"></select>
+      </div>
+      <div>
+        <label for="agent-model">模型 ID（支持手填最新模型）</label>
+        <input id="agent-model" list="agent-model-list" maxlength="120" autocomplete="off" spellcheck="false">
+        <datalist id="agent-model-list"></datalist>
+      </div>
+      <div>
+        <label for="agent-baseurl">接口地址 (Base URL)</label>
+        <input id="agent-baseurl" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.moonshot.cn/v1">
+      </div>
+      <div class="agent-key-field agent-key-span">
+        <label for="agent-key">API Key</label>
+        <input id="agent-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" placeholder="支持 sk-... 或 Bearer 密钥">
+      </div>
+    </div>
+    <div class="agent-settings-actions">
+      <button type="button" id="agent-fetch-models" class="agent-action">拉取最新模型列表</button>
+      <button type="button" id="agent-save" class="agent-action" disabled>保存 API 配置</button>
+      <button type="button" id="agent-forget" class="agent-action" hidden>清除已保存配置</button>
+    </div>
+    <p id="agent-profile-state" role="status"></p>
+    <p id="agent-server-note">可选加密保存到当前 Windows 账户。问题、近期对话和检索到的项目材料会发送给所选服务商。</p>
+    <div id="agent-standalone-controls" hidden>
+      <label><input id="agent-attach-project" type="checkbox"> 随问题发送研究方案和文献卡摘要</label>
+      <p>问题和最近四轮对话会发送给所选服务商。密钥仅用于当前页面，关闭页面后需重新填写。遇到浏览器跨域限制，请启动本地 Python 服务。</p>
+    </div>
+  </details>
+</aside>
+<div id="split-resizer" class="split-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整主辅界面比例" tabindex="0"></div>

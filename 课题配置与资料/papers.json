@@ -1,0 +1,30 @@
+[
+  {
+    "id": "REF01",
+    "short": "示例文献 1：核心方法先例",
+    "title": "Sample Study 1: Baseline Method and Evaluation Criteria (2024)",
+    "level": "全文已核",
+    "location": "Journal of Example Research, Vol. 12, pp. 45-58",
+    "url": "https://example.org/ref01",
+    "topics": ["method", "evidence"],
+    "finding": "演示条目：记录该文献的核心实验发现、关键定量数据与适用条件。",
+    "use": "说明这篇文献如何用于你的对照组设计、参数边界或判定依据。",
+    "limit": "明确写出该文献的局限性（如仅限特定条件、样本量有限等），防止过度外推。",
+    "file": "",
+    "related": ["REF02"]
+  },
+  {
+    "id": "REF02",
+    "short": "示例文献 2：边界与反例参考",
+    "title": "Sample Study 2: Boundary Conditions and Confounding Factors (2023)",
+    "level": "摘要级",
+    "location": "Proceedings of Sample Science, Sec. 3.2",
+    "url": "https://example.org/ref02",
+    "topics": ["background", "method"],
+    "finding": "演示条目：记录可能导致实验失败或混杂结果的边界条件。",
+    "use": "用于解释为什么需要增设额外对照组或控制特定干扰因素。",
+    "limit": "仅阅读摘要或部分章节，关键数值需核对全文后才能用于正式论证。",
+    "file": "",
+    "related": ["REF01"]
+  }
+]

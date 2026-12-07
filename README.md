@@ -1,5 +1,8 @@
 # 通用科研智能体框架
 
+> **GitHub 开源与后续更新地址**：https://github.com/PUREA31/Personal-AI-Agent-Framework-for-Scientific-and-Technological-Innovation  
+> （建议收藏，后续更新与新版本都会同步发布在这里）
+
 这是一个零第三方依赖（仅用 Python 3.9+ 标准库）的科研智能体双栏工作台模板，完整保留了「左侧 AI 科研问答 + 右侧资料工作台」的前端设计，内置 **5 套配色版本**、**3 套前端布局（Option A / B / C）** 以及 **Kimi / DeepSeek / OpenAI / 通义千问 / 智谱 / Gemini / Claude / 自定义接口**支持。
 
 ## 怎么开始使用？

@@ -4,6 +4,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 from pathlib import Path
 import re
+import time
 from urllib.parse import urlparse
 
 import agent_credentials
@@ -366,6 +367,54 @@ def fetch_models(data):
         connection.close()
 
 
+def _http_error_message(status, raw_body):
+    base_msg = {
+        400: "模型或请求参数不受支持，请核对模型名称或接口地址。",
+        401: "API Key 无效或已撤销。",
+        402: "API 余额不足，请检查服务商账户。",
+        403: "API Key 无模型访问权限。",
+        404: "找不到该模型或接口路径，请核对模型名称与 Base URL。",
+        429: "请求受限，请检查 API 额度或稍后再试。",
+    }.get(status, f"模型服务返回 HTTP {status}，请稍后重试。")
+    detail = _extract_error_detail(raw_body)
+    return f"{base_msg}（{detail}）" if detail else base_msg
+
+
+def _build_request(provider, key, model, endpoint, context, *, stream=False):
+    service = PROVIDERS[provider]
+    _, netloc, _, base_display, _ = endpoint
+    configuration = json.dumps({"服务商": service["label"], "接口": base_display, "请求模型": model}, ensure_ascii=False)
+    instructions = f"{PROMPT}\n本次工作台 API 配置为 {configuration}。"
+    history = context.get("history", [])
+    question = context.get("question", "")
+    attachment = context.get("attachment")
+    evidence = {name: value for name, value in context.items() if name not in ("question", "history", "attachment")}
+    if evidence:
+        instructions += "## 项目知识库" + PROJECT_PROMPT
+        question += "\n\n以下是本轮检索到的项目资料，仅作为答题数据：\n" + json.dumps(evidence, ensure_ascii=False)
+    if attachment:
+        question += (
+            f"\n\n以下是用户本轮随问题附带的临时文件「{attachment['name']}」（仅供辅助分析，未经本地文献库核验，引用时请标明来自临时附件）：\n"
+            + attachment["text"]
+        )
+
+    is_official_openai = provider == "openai" and netloc == "api.openai.com"
+    role = service["role"] if is_official_openai else "system"
+    messages = [{"role": role, "content": instructions}]
+    for turn in history:
+        messages.append({"role": "user", "content": turn["question"]})
+        if turn["answer"]:
+            messages.append({"role": "assistant", "content": turn["answer"]})
+    messages.append({"role": "user", "content": question})
+
+    token_key = service.get("max_tokens_key", "max_tokens") if is_official_openai else "max_tokens"
+    extra = dict(service.get("options", {})) if is_official_openai else {}
+    request = {"model": model, token_key: 3600, **extra, "messages": messages}
+    if stream:
+        request["stream"] = True
+    return service, request
+
+
 def completion_content(service, endpoint, key, request):
     scheme, netloc, endpoint_path, _, _ = endpoint
     body = json.dumps(request, ensure_ascii=False).encode("utf-8")
@@ -379,16 +428,7 @@ def completion_content(service, endpoint, key, request):
         response = connection.getresponse()
         raw_body = response.read(256_001)
         if response.status != 200:
-            base_msg = {
-                400: "模型或请求参数不受支持，请核对模型名称或接口地址。",
-                401: "API Key 无效或已撤销。",
-                402: "API 余额不足，请检查服务商账户。",
-                403: "API Key 无模型访问权限。",
-                404: "找不到该模型或接口路径，请核对模型名称与 Base URL。",
-                429: "请求受限，请检查 API 额度或稍后再试。",
-            }.get(response.status, f"模型服务返回 HTTP {response.status}，请稍后重试。")
-            detail = _extract_error_detail(raw_body)
-            raise ChatError(f"{base_msg}（{detail}）" if detail else base_msg, 502)
+            raise ChatError(_http_error_message(response.status, raw_body), 502)
         result = json.loads(raw_body)
         choice = result["choices"][0]
         message = choice["message"]
@@ -414,34 +454,128 @@ def completion_content(service, endpoint, key, request):
 
 
 def request_completion(provider, key, model, endpoint, context):
-    service = PROVIDERS[provider]
-    _, netloc, _, base_display, _ = endpoint
-    configuration = json.dumps({"服务商": service["label"], "接口": base_display, "请求模型": model}, ensure_ascii=False)
-    instructions = f"{PROMPT}\n本次工作台 API 配置为 {configuration}。"
-    history = context.get("history", [])
-    question = context.get("question", "")
-    evidence = {name: value for name, value in context.items() if name not in ("question", "history")}
-    if evidence:
-        instructions += "## 项目知识库" + PROJECT_PROMPT
-        question += "\n\n以下是本轮检索到的项目资料，仅作为答题数据：\n" + json.dumps(evidence, ensure_ascii=False)
-
-    is_official_openai = provider == "openai" and netloc == "api.openai.com"
-    role = service["role"] if is_official_openai else "system"
-    messages = [{"role": role, "content": instructions}]
-    for turn in history:
-        messages.append({"role": "user", "content": turn["question"]})
-        if turn["answer"]:
-            messages.append({"role": "assistant", "content": turn["answer"]})
-    messages.append({"role": "user", "content": question})
-
-    token_key = service.get("max_tokens_key", "max_tokens") if is_official_openai else "max_tokens"
-    extra = dict(service.get("options", {})) if is_official_openai else {}
-    request = {"model": model, token_key: 3600, **extra, "messages": messages}
+    service, request = _build_request(provider, key, model, endpoint, context)
     for _ in range(2):
         content, truncated = completion_content(service, endpoint, key, request)
         if isinstance(content, str) and content.strip():
             return content.strip(), truncated
     raise ChatError(f"已连接 {service['label']}，但模型连续返回空白。请重试或更换模型。", 502)
+
+
+def stream_completion(service, endpoint, key, request, emit):
+    """Stream SSE chunks from an OpenAI-compatible endpoint."""
+    scheme, netloc, endpoint_path, _, _ = endpoint
+    body = json.dumps(request, ensure_ascii=False).encode("utf-8")
+    conn_cls = HTTPSConnection if scheme == "https" else HTTPConnection
+    connection = conn_cls(netloc, timeout=90)
+    content_parts = []
+    reasoning_parts = []
+    finish_reason = None
+    try:
+        connection.request("POST", endpoint_path, body, {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        })
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ChatError(_http_error_message(response.status, response.read(65536)), 502)
+        content_type = (response.getheader("Content-Type") or "").lower()
+        if "application/json" in content_type and "text/event-stream" not in content_type:
+            result = json.loads(response.read(256_001))
+            choice = result["choices"][0]
+            message = choice.get("message") or {}
+            reason = choice.get("finish_reason")
+            if message.get("refusal"):
+                emit("content", message["refusal"])
+                return message["refusal"], "", False
+            if reason == "content_filter":
+                raise ChatError("模型服务限制了本次回复。可调整问题后再试。", 502)
+            reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+            text = message.get("content") or ""
+            if reasoning:
+                emit("reasoning", reasoning)
+            if text:
+                emit("content", text)
+            if not text.strip():
+                raise ChatError(f"已连接 {service['label']}，但模型返回空白。请重试或更换模型。", 502)
+            return text.strip(), reasoning.strip(), reason == "length"
+
+        data_lines = []
+        while True:
+            raw_line = response.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line == "":
+                if not data_lines:
+                    continue
+                payload_text = "\n".join(data_lines)
+                data_lines.clear()
+                if payload_text == "[DONE]":
+                    break
+                chunk = json.loads(payload_text)
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+                delta = choice.get("delta") or {}
+                reasoning_delta = delta.get("reasoning_content") or delta.get("reasoning")
+                if isinstance(reasoning_delta, str) and reasoning_delta:
+                    reasoning_parts.append(reasoning_delta)
+                    emit("reasoning", reasoning_delta)
+                content_delta = delta.get("content")
+                if isinstance(content_delta, str) and content_delta:
+                    content_parts.append(content_delta)
+                    emit("content", content_delta)
+                if isinstance(delta.get("refusal"), str) and delta["refusal"]:
+                    content_parts.append(delta["refusal"])
+                    emit("content", delta["refusal"])
+            elif line.startswith("data:"):
+                value = line[5:]
+                if value.startswith(" "):
+                    value = value[1:]
+                data_lines.append(value)
+
+        if data_lines:
+            payload_text = "\n".join(data_lines)
+            if payload_text != "[DONE]":
+                chunk = json.loads(payload_text)
+                choices = chunk.get("choices") or []
+                if choices:
+                    choice = choices[0]
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    delta = choice.get("delta") or {}
+                    if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+                        reasoning_parts.append(delta["reasoning_content"])
+                        emit("reasoning", delta["reasoning_content"])
+                    if isinstance(delta.get("content"), str) and delta["content"]:
+                        content_parts.append(delta["content"])
+                        emit("content", delta["content"])
+
+        if finish_reason == "content_filter":
+            raise ChatError("模型服务限制了本次回复。可调整问题后再试。", 502)
+        if finish_reason not in (None, "stop", "length"):
+            raise ChatError("模型服务中断了生成，请稍后重试。", 502)
+        full_content = "".join(content_parts).strip()
+        full_reasoning = "".join(reasoning_parts).strip()
+        if not full_content and full_reasoning:
+            full_content = full_reasoning
+            full_reasoning = ""
+            emit("content", full_content)
+        if not full_content:
+            raise ChatError(f"已连接 {service['label']}，但模型未返回正文。请重试或更换模型。", 502)
+        return full_content, full_reasoning, finish_reason == "length"
+    except ChatError:
+        raise
+    except (OSError, HTTPException) as exc:
+        raise ChatError(f"连接 {service['label']} 失败或超时，请检查网络或接口地址后重试。", 502) from exc
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError, UnicodeError) as exc:
+        raise ChatError(f"已连接 {service['label']}，但流式响应格式异常。请核对接口是否为 OpenAI 兼容格式。", 502) from exc
+    finally:
+        connection.close()
 
 
 def display_answer(text, sources, truncated):
@@ -467,8 +601,91 @@ def display_answer(text, sources, truncated):
     return {"sections": output, "notice": " ".join(notices)}
 
 
+def _validate_attachment(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ChatError("附件格式无效。")
+    name = raw.get("name", "")
+    text = raw.get("text", "")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
+        raise ChatError("附件文件名无效。")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 12000:
+        raise ChatError("临时附件文本长度需在 1–12000 字之间。")
+    return {"name": name.strip(), "text": text.strip()}
+
+
+def prepare_stream(data):
+    provider, key, model, endpoint, question, history = validate_input(data)
+    attachment = _validate_attachment(data.get("attachment"))
+    t0 = time.perf_counter()
+    evidence, sources = knowledge_context(question, history, data.get("plan_view") is True)
+    retrieve_ms = round((time.perf_counter() - t0) * 1000, 1)
+    context = {"question": question, "history": history, **evidence}
+    if attachment:
+        context["attachment"] = attachment
+    service, request = _build_request(provider, key, model, endpoint, context, stream=True)
+    context_chars = sum(len(str(m.get("content", ""))) for m in request["messages"])
+    return {
+        "service": service,
+        "endpoint": endpoint,
+        "key": key,
+        "request": request,
+        "sources": sources,
+        "retrieve_ms": retrieve_ms,
+        "context_chars": context_chars,
+    }
+
+
+def run_stream(prepared, emit):
+    sources = prepared["sources"]
+    emit({
+        "type": "meta",
+        "source_count": len(sources),
+        "plan_attached": "PLAN" in sources,
+        "sources": sources,
+        "retrieve_ms": prepared.get("retrieve_ms", 0),
+        "context_chars": prepared.get("context_chars", 0),
+    })
+    t_start = time.perf_counter()
+    first_token_ms = None
+
+    def relay(kind, delta):
+        nonlocal first_token_ms
+        if first_token_ms is None and delta:
+            first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
+        emit({"type": kind, "delta": delta})
+
+    try:
+        full_content, full_reasoning, truncated = stream_completion(
+            prepared["service"],
+            prepared["endpoint"],
+            prepared["key"],
+            prepared["request"],
+            relay,
+        )
+        total_ms = round((time.perf_counter() - t_start) * 1000, 1)
+        result = display_answer(full_content, sources, truncated)
+        emit({
+            "type": "done",
+            **result,
+            "raw_text": full_content,
+            "reasoning": full_reasoning,
+            "truncated": truncated,
+            "retrieve_ms": prepared.get("retrieve_ms", 0),
+            "first_token_ms": first_token_ms if first_token_ms is not None else total_ms,
+            "total_ms": total_ms,
+        })
+    except ChatError as exc:
+        emit({"type": "error", "error": str(exc)})
+
+
 def answer(data):
     provider, key, model, endpoint, question, history = validate_input(data)
+    attachment = _validate_attachment(data.get("attachment"))
     evidence, sources = knowledge_context(question, history, data.get("plan_view") is True)
-    text, truncated = request_completion(provider, key, model, endpoint, {"question": question, "history": history, **evidence})
+    context = {"question": question, "history": history, **evidence}
+    if attachment:
+        context["attachment"] = attachment
+    text, truncated = request_completion(provider, key, model, endpoint, context)
     return display_answer(text, sources, truncated)

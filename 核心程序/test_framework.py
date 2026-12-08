@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -92,6 +93,35 @@ class ChatEngineTests(unittest.TestCase):
         with self.assertRaises(chat_engine.ChatError):
             chat_engine.validate_input({"provider": "openai", "key": "sk-test", "model": "gpt-4o-mini", "question": "   "})
 
+    def test_stream_completion_parses_sse_and_attachment(self):
+        with patch("chat_engine.HTTPSConnection") as https:
+            response = https.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "text/event-stream"
+            response.readline.side_effect = [
+                b'data: {"choices":[{"delta":{"reasoning_content":"\xe6\x80\x9d\xe8\x80\x83"}}]}\n',
+                b'\n',
+                b'data: {"choices":[{"delta":{"content":"\xe6\xb5\x81\xe5\xbc\x8f\xe5\x9b\x9e\xe7\xad\x94"}}]}\n',
+                b'\n',
+                b'data: [DONE]\n',
+                b'\n',
+                b'',
+            ]
+            events = []
+            service = chat_engine.PROVIDERS["deepseek"]
+            endpoint = ("https", "api.deepseek.com", "/v1/chat/completions", "https://api.deepseek.com/v1", "/v1/models")
+            _, req = chat_engine._build_request(
+                "deepseek", "sk-test", "deepseek-chat", endpoint,
+                {"question": "分析数据", "attachment": {"name": "sample.csv", "text": "t,q\n2,18"}},
+                stream=True,
+            )
+            content, reasoning, truncated = chat_engine.stream_completion(
+                service, endpoint, "sk-test", req, lambda k, d: events.append((k, d))
+            )
+            self.assertEqual((content, reasoning, truncated), ("流式回答", "思考", False))
+            self.assertEqual(events, [("reasoning", "思考"), ("content", "流式回答")])
+            self.assertIn("sample.csv", req["messages"][-1]["content"])
+
 
 class WebServerTests(unittest.TestCase):
     @classmethod
@@ -171,8 +201,43 @@ class WebServerTests(unittest.TestCase):
             content = out.read_text(encoding="utf-8")
             self.assertIn("agent-standalone-config", content)
             self.assertIn("requestStandaloneAnswer", content)
+            self.assertIn("requestStandaloneStream", content)
             self.assertIn("api.moonshot.cn", content)
             self.assertNotIn("硝苯地平", content)
+
+    def test_stream_endpoint_returns_sse_events(self):
+        with patch("chat_engine.HTTPSConnection") as https:
+            response = https.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "text/event-stream; charset=utf-8"
+            response.readline.side_effect = [
+                b'data: {"choices":[{"delta":{"content":"\xe6\xb5\x8b\xe8\xaf\x95 [REF01]"}}]}\n',
+                b'\n',
+                b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n',
+                b'\n',
+                b'data: [DONE]\n',
+                b'\n',
+                b'',
+            ]
+            req = Request(
+                f"http://127.0.0.1:{self.port}/api/agent/stream",
+                data=json.dumps({
+                    "provider": "deepseek",
+                    "key": "sk-test",
+                    "model": "deepseek-chat",
+                    "question": "解释 REF01",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with OPEN_LOCAL(req) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+            events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+            self.assertEqual([e["type"] for e in events], ["meta", "content", "done"])
+            self.assertIn("retrieve_ms", events[0])
+            self.assertIn("first_token_ms", events[2])
+            self.assertEqual(events[2]["sections"][0]["sources"][0]["id"], "REF01")
 
 
 if __name__ == "__main__":

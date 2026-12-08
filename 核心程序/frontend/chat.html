@@ -8,10 +8,21 @@
     <div class="agent-bar-actions">
       <button type="button" id="agent-workbench-expand" class="agent-action" title="切换右侧附属工作台宽度">放大工作台</button>
       <button type="button" id="agent-workbench-toggle" class="agent-action" title="显示或隐藏右侧附属工作台">隐藏附属工作台</button>
+      <button type="button" id="agent-sessions-btn" class="agent-action" aria-expanded="false" aria-controls="agent-sessions-drawer">历史会话</button>
       <button type="button" id="agent-new" class="agent-action">新对话</button>
       <button type="button" id="agent-close" class="agent-action" aria-label="最小化问答主界面">最小化</button>
     </div>
   </header>
+  <section id="agent-sessions-drawer" class="agent-sessions-drawer" aria-label="本地历史会话管理" hidden>
+    <div class="agent-sessions-head">
+      <span class="agent-sessions-title">本地会话（自动保存在浏览器中）</span>
+      <div class="agent-sessions-export">
+        <button type="button" id="agent-export-md" class="agent-action">导出 Markdown</button>
+        <button type="button" id="agent-export-json" class="agent-action">导出 JSON</button>
+      </div>
+    </div>
+    <ul id="agent-sessions-list" class="agent-sessions-list"></ul>
+  </section>
   <div id="agent-log" class="agent-log" role="log" aria-label="问答记录" tabindex="0">
     <div id="agent-welcome" class="agent-welcome">
       <div class="agent-hero">
@@ -32,11 +43,22 @@
   <form id="agent-form" class="agent-form">
     <div class="agent-form-inner">
       <p id="agent-status" role="status"></p>
-      <div class="agent-composer">
-        <textarea id="agent-question" aria-label="输入问题" placeholder="__AGENT_PLACEHOLDER__" rows="4" maxlength="2000" required></textarea>
-        <button id="agent-send" type="submit" class="agent-send">发送</button>
+      <div id="agent-attachment-chip" class="agent-attachment-chip" hidden>
+        <span id="agent-attachment-name"></span>
+        <button type="button" id="agent-attachment-clear" class="agent-chip-clear" aria-label="移除临时附件">×</button>
       </div>
-      <p class="agent-hint">Ctrl + Enter 快速发送 · 回答中的文献/方案引文将在右侧「附属工作台」直达对应条目</p>
+      <div class="agent-composer" id="agent-composer-box">
+        <textarea id="agent-question" aria-label="输入问题" placeholder="__AGENT_PLACEHOLDER__" rows="4" maxlength="2000" required></textarea>
+        <div class="agent-composer-actions">
+          <button id="agent-stop" type="button" class="agent-stop" hidden>停止</button>
+          <button id="agent-send" type="submit" class="agent-send">发送</button>
+        </div>
+      </div>
+      <div class="agent-composer-tools">
+        <button type="button" id="agent-attach-btn" class="agent-tool-btn">附带数据文件 (CSV/TXT/MD)</button>
+        <input type="file" id="agent-file-input" accept=".csv,.txt,.md,.json,.tsv" hidden>
+        <span class="agent-hint">Ctrl + Enter 快速发送 · 支持流式输出与拖拽文件 · 文献/方案引文将在右侧直达对应条目</span>
+      </div>
     </div>
   </form>
   <details id="agent-settings" class="agent-settings agent-settings-footer">

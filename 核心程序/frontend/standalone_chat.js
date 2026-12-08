@@ -46,7 +46,7 @@ async function fetchStandaloneModels(config, data) {
   return [...new Set(list)];
 }
 
-async function requestStandaloneAnswer(config, data, attachProject, signal) {
+function buildStandalonePayload(config, data, attachProject, stream = false) {
   const service = config.providers[data.provider];
   const {chatUrl: endpointUrl} = normalizeStandaloneEndpoint(data.base_url, service.base_url);
   const apiKey = normalizeStandaloneKey(data.key);
@@ -55,6 +55,9 @@ async function requestStandaloneAnswer(config, data, attachProject, signal) {
   if (attachProject) {
     instructions += config.projectPrompt;
     question += "\n\n本轮项目资料（方案和文献卡，未附正文摘录）\n" + JSON.stringify(config.evidence);
+  }
+  if (data.attachment?.name && data.attachment?.text) {
+    question += `\n\n以下是用户本轮随问题附带的临时文件「${data.attachment.name}」（仅供辅助分析，未经本地文献库核验，引用时请标明来自临时附件）：\n${data.attachment.text}`;
   }
   const isOfficialOpenAI = data.provider === "openai" && endpointUrl.startsWith("https://api.openai.com/");
   const role = isOfficialOpenAI ? service.role : "system";
@@ -67,12 +70,54 @@ async function requestStandaloneAnswer(config, data, attachProject, signal) {
   const tokenKey = isOfficialOpenAI ? (service.max_tokens_key || "max_tokens") : "max_tokens";
   const extra = isOfficialOpenAI ? service.options : {};
   const payload = {model: data.model, [tokenKey]: 3600, ...extra, messages};
+  if (stream) payload.stream = true;
+  return {endpointUrl, apiKey, payload};
+}
 
+function buildStandaloneSources(config, attachProject) {
+  const sources = new Map();
+  if (attachProject) {
+    sources.set("PLAN", {id: "PLAN", title: "当前项目研究方案", location: "研究概览面板", anchor: "overview"});
+    for (const card of config.evidence.cards) {
+      sources.set(card.ref, {id: card.ref, title: card.short, location: card.location});
+    }
+  }
+  return sources;
+}
+
+function formatStandaloneSections(content, sources, truncated) {
+  let unresolvedCitation = false;
+  const sections = content.trim().split(/\r?\n\s*\r?\n/).map(paragraph => {
+    const citations = new Set();
+    const text = paragraph.replace(/\[{1,2}(PLAN|REF\d{2,3}(?::p\d+)?)\]{1,2}/gi, (marker, ref) => {
+      const normalized = ref.toUpperCase().replace(":P", ":p");
+      const baseRef = normalized.split(":")[0];
+      const source = sources.get(normalized) || sources.get(baseRef);
+      if (!source) {
+        unresolvedCitation = true;
+        return marker;
+      }
+      citations.add(source);
+      return "";
+    }).replace(/[（(]\s*(?:见|参见|详见)?\s*[）)]/g, "").trim();
+    return {text: text || paragraph, sources: [...citations]};
+  });
+  const notices = [];
+  if (truncated) notices.push("模型回复达到长度限制。");
+  if (unresolvedCitation) notices.push("部分引文无法在本轮资料中核对。");
+  return {sections, notice: notices.join(" ")};
+}
+
+async function fetchStandaloneResponse(endpointUrl, apiKey, payload, signal) {
   let response;
   try {
     response = await fetch(endpointUrl, {
       method: "POST",
-      headers: {"Content-Type": "application/json", Authorization: `Bearer ${apiKey}`},
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        ...(payload.stream ? {Accept: "text/event-stream"} : {}),
+      },
       body: JSON.stringify(payload),
       signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
       credentials: "omit",
@@ -93,41 +138,127 @@ async function requestStandaloneAnswer(config, data, attachProject, signal) {
       402: "API 余额不足，请检查服务商账户。",
       403: "模型服务拒绝访问，请核对账户权限。",
       404: "找不到该模型或接口路径，请核对模型名称与 Base URL。",
-      429: "请求受限，请检查 API 额度或稍后重试。",
+      429: "请求受限，请检查 API 额度或稍后再试。",
     };
     const base = errors[response.status] || `模型服务返回 HTTP ${response.status}，请稍后重试。`;
     throw new Error(detail ? `${base}（${String(detail).slice(0, 160)}）` : base);
   }
+  return response;
+}
 
+async function requestStandaloneAnswer(config, data, attachProject, signal) {
+  const {endpointUrl, apiKey, payload} = buildStandalonePayload(config, data, attachProject, false);
+  const response = await fetchStandaloneResponse(endpointUrl, apiKey, payload, signal);
   const reply = await response.json().catch(() => null);
   const choice = reply?.choices?.[0];
   const content = choice?.message?.refusal || choice?.message?.content || choice?.message?.reasoning_content;
   if (typeof content !== "string" || !content.trim()) {
     throw new Error("模型没有返回可显示的正文，请重试或更换模型。");
   }
-  const sources = new Map();
-  if (attachProject) {
-    sources.set("PLAN", {id: "PLAN", title: "当前项目研究方案", location: "研究概览面板", anchor: "overview"});
-    for (const card of config.evidence.cards) {
-      sources.set(card.ref, {id: card.ref, title: card.short, location: card.location});
+  const sources = buildStandaloneSources(config, attachProject);
+  return formatStandaloneSections(content, sources, choice.finish_reason === "length");
+}
+
+async function requestStandaloneStream(config, data, attachProject, signal, onEvent) {
+  const {endpointUrl, apiKey, payload} = buildStandalonePayload(config, data, attachProject, true);
+  const sources = buildStandaloneSources(config, attachProject);
+  onEvent({
+    type: "meta",
+    source_count: sources.size,
+    plan_attached: sources.has("PLAN"),
+    sources: Object.fromEntries(sources),
+  });
+  const response = await fetchStandaloneResponse(endpointUrl, apiKey, payload, signal);
+  const ctype = (response.headers.get("content-type") || "").toLowerCase();
+  if (!response.body || (ctype.includes("application/json") && !ctype.includes("text/event-stream"))) {
+    const reply = await response.json().catch(() => null);
+    const choice = reply?.choices?.[0];
+    const message = choice?.message || {};
+    const reasoning = message.reasoning_content || message.reasoning || "";
+    const content = message.refusal || message.content || "";
+    if (!content.trim() && !reasoning.trim()) throw new Error("模型没有返回可显示的正文，请重试或更换模型。");
+    const finalText = content.trim() || reasoning.trim();
+    const finalReasoning = content.trim() ? reasoning.trim() : "";
+    if (finalReasoning) onEvent({type: "reasoning", delta: finalReasoning});
+    onEvent({type: "content", delta: finalText});
+    const truncated = choice?.finish_reason === "length";
+    const formatted = formatStandaloneSections(finalText, sources, truncated);
+    onEvent({type: "done", ...formatted, raw_text: finalText, reasoning: finalReasoning, truncated});
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let dataLines = [];
+  let finishReason = null;
+  const contentParts = [];
+  const reasoningParts = [];
+
+  const dispatchEvent = () => {
+    if (!dataLines.length) return false;
+    const raw = dataLines.join("\n");
+    dataLines = [];
+    if (raw === "[DONE]") return true;
+    let chunk;
+    try {
+      chunk = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    const choice = chunk?.choices?.[0];
+    if (!choice) return false;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta || {};
+    const reasoningDelta = delta.reasoning_content || delta.reasoning;
+    if (typeof reasoningDelta === "string" && reasoningDelta) {
+      reasoningParts.push(reasoningDelta);
+      onEvent({type: "reasoning", delta: reasoningDelta});
+    }
+    if (typeof delta.content === "string" && delta.content) {
+      contentParts.push(delta.content);
+      onEvent({type: "content", delta: delta.content});
+    }
+    if (typeof delta.refusal === "string" && delta.refusal) {
+      contentParts.push(delta.refusal);
+      onEvent({type: "content", delta: delta.refusal});
+    }
+    return false;
+  };
+
+  while (true) {
+    const {value, done} = await reader.read();
+    buffer += done ? decoder.decode() : decoder.decode(value, {stream: true});
+    const lines = buffer.split(/\r\n|\n|\r/);
+    buffer = done ? "" : (lines.pop() ?? "");
+    let finished = false;
+    for (const line of lines) {
+      if (line === "") {
+        if (dispatchEvent()) { finished = true; break; }
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(line.startsWith("data: ") ? 6 : 5));
+      }
+    }
+    if (finished || done) {
+      dispatchEvent();
+      break;
     }
   }
-  let unresolvedCitation = false;
-  const sections = content.trim().split(/\r?\n\s*\r?\n/).map(paragraph => {
-    const citations = new Set();
-    const text = paragraph.replace(/\[{1,2}(PLAN|REF\d{2,3}(?::p\d+)?)\]{1,2}/gi, (marker, ref) => {
-      const source = sources.get(ref.toUpperCase());
-      if (!source) {
-        unresolvedCitation = true;
-        return marker;
-      }
-      citations.add(source);
-      return "";
-    }).trim();
-    return {text: text || paragraph, sources: [...citations]};
-  });
-  const notices = [];
-  if (choice.finish_reason === "length") notices.push("模型回复达到长度限制。");
-  if (unresolvedCitation) notices.push("部分引文无法在本轮资料中核对。");
-  return {sections, notice: notices.join(" ")};
+
+  if (finishReason === "content_filter") {
+    throw new Error("模型服务限制了本次回复。可调整问题后再试。");
+  }
+  let fullContent = contentParts.join("").trim();
+  let fullReasoning = reasoningParts.join("").trim();
+  if (!fullContent && fullReasoning) {
+    fullContent = fullReasoning;
+    fullReasoning = "";
+    onEvent({type: "content", delta: fullContent});
+  }
+  if (!fullContent) {
+    throw new Error("模型没有返回可显示的正文，请重试或更换模型。");
+  }
+  const truncated = finishReason === "length";
+  const formatted = formatStandaloneSections(fullContent, sources, truncated);
+  onEvent({type: "done", ...formatted, raw_text: fullContent, reasoning: fullReasoning, truncated});
 }

@@ -11,8 +11,8 @@ from urllib.parse import quote, unquote
 from urllib.request import ProxyHandler, build_opener
 import webbrowser
 
-from chat_engine import ChatError, PROJECT_PROMPT, PROMPT, PROVIDERS, answer, fetch_models, settings_response
-from knowledge_adapter import KNOWLEDGE_DIR, load_config, load_papers, load_plan
+from chat_engine import ChatError, PROJECT_PROMPT, PROMPT, PROVIDERS, answer, fetch_models, prepare_stream, run_stream, settings_response
+from knowledge_adapter import KNOWLEDGE_DIR, load_config, load_papers, load_pdf_pages, load_plan
 
 ROOT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT_DIR.parent
@@ -530,6 +530,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(fetch_models(data))
             elif path == "/api/agent/chat":
                 self.send_json(answer(data))
+            elif path == "/api/agent/stream":
+                prepared = prepare_stream(data)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+                self.end_headers()
+
+                def emit(event):
+                    frame = f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+
+                run_stream(prepared, emit)
             else:
                 self.send_json({"error": "未知接口。"}, status=404)
         except ChatError as exc:
@@ -575,6 +590,10 @@ def main():
             webbrowser.open(existing_url)
         return
 
+    load_config()
+    load_papers()
+    load_pdf_pages()
+    load_plan()
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError:
